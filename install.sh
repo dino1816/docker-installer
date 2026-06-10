@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ================================================================
 #  Docker Engine Installer  ·  Multi-Distro Bash Edition
-#  Supports: Ubuntu · Debian · Fedora · RHEL · CentOS · Raspberry Pi OS
+#  Supports: Ubuntu · Debian · Fedora · RHEL · Raspberry Pi OS
 #  https://docs.docker.com/engine/install/
 # ================================================================
 
@@ -28,7 +28,7 @@ CLEANUP_FN=""
 _cleanup() { stop_spinner 2>/dev/null || true; rm -rf "$STATE_DIR"; }
 trap _cleanup EXIT INT TERM
 
-# ── Rollback helpers ──────────────────────────────────────────────────────────
+# ── Rollback helpers ─────────────────────────────────────────────────────────
 rollback_apt() {
     printf '\n  %s\n' "${YEL}${B}↩  Rolling back — removing files placed by this installer…${R}"
     rm -f /etc/apt/sources.list.d/docker.sources \
@@ -64,38 +64,6 @@ rpt() {
     printf '%s' "$s"
 }
 
-# ── Architecture helpers ──────────────────────────────────────────────────────
-# Returns the Docker/apt arch name for the current machine
-get_arch() {
-    case "$(uname -m)" in
-        x86_64)         echo "amd64"   ;;
-        aarch64|arm64)  echo "arm64"   ;;
-        armv7l|armhf)   echo "armhf"   ;;
-        ppc64le)        echo "ppc64le" ;;
-        s390x)          echo "s390x"   ;;
-        *)              echo "$(uname -m)" ;;
-    esac
-}
-
-# Check arch is in the supported list; print error and return 1 if not
-check_arch() {
-    local distro="$1" arch; arch=$(get_arch)
-    local ok=0
-    case "$distro" in
-        ubuntu)   [[ "$arch" =~ ^(amd64|arm64|armhf|ppc64le|s390x)$  ]] && ok=1 ;;
-        debian)   [[ "$arch" =~ ^(amd64|arm64|armhf|ppc64le)$        ]] && ok=1 ;;
-        fedora)   [[ "$arch" =~ ^(amd64|arm64|ppc64le)$              ]] && ok=1 ;;
-        centos)   [[ "$arch" =~ ^(amd64|arm64|ppc64le)$              ]] && ok=1 ;;
-        rhel)     [[ "$arch" =~ ^(amd64|arm64|s390x)$                ]] && ok=1 ;;
-        raspbian) [[ "$arch" == "armhf"                               ]] && ok=1 ;;
-    esac
-    if [[ $ok -eq 0 ]]; then
-        printf 'Architecture %s is not supported for %s.\n' "$arch" "$distro" > "$STATE_DIR/out"
-        printf 'See: docs.docker.com/engine/install/\n' >> "$STATE_DIR/out"
-        return 1
-    fi
-}
-
 # ── Gradient progress bar ─────────────────────────────────────────────────────
 gbar() {
     local filled=$1 width=$2
@@ -117,17 +85,6 @@ gbar() {
     }' /dev/null
 }
 
-# ── Safe state-file reader (avoids race condition between spinner and cleanup) ─
-_state() {
-    # _state <key> <default>
-    local f="$STATE_DIR/$1"
-    if [[ -f "$f" ]]; then
-        cat "$f" 2>/dev/null || printf '%s' "${2:-}"
-    else
-        printf '%s' "${2:-}"
-    fi
-}
-
 # ── Step progress dots ────────────────────────────────────────────────────────
 step_dots() {
     local n=$1 tot=$2 i res=""
@@ -143,15 +100,20 @@ step_dots() {
 
 # ── Draw live panel ───────────────────────────────────────────────────────────
 draw_panel() {
-    local fi n tot label sub start_ms w done_flag
-    fi=$(        _state "frame"     "0")
-    n=$(         _state "n"         "1")
-    tot=$(       _state "tot"       "8")
-    label=$(     _state "label"     "")
-    sub=$(       _state "sub"       "")
-    w=$(         _state "cols"      "80")
-    done_flag=$( _state "done_flag" "0")
-    start_ms=$(  _state "start_ms"  "$(date +%s%3N)")
+    local fi=0 n=1 tot=8 label="" sub="" start_ms w=80 done_flag=0
+
+    [[ -f "$STATE_DIR/frame"     ]] && fi=$(       < "$STATE_DIR/frame")
+    [[ -f "$STATE_DIR/n"         ]] && n=$(        < "$STATE_DIR/n")
+    [[ -f "$STATE_DIR/tot"       ]] && tot=$(      < "$STATE_DIR/tot")
+    [[ -f "$STATE_DIR/label"     ]] && label=$(    < "$STATE_DIR/label")
+    [[ -f "$STATE_DIR/sub"       ]] && sub=$(      < "$STATE_DIR/sub")
+    [[ -f "$STATE_DIR/cols"      ]] && w=$(        < "$STATE_DIR/cols")
+    [[ -f "$STATE_DIR/done_flag" ]] && done_flag=$(< "$STATE_DIR/done_flag")
+    if [[ -f "$STATE_DIR/start_ms" ]]; then
+        start_ms=$(< "$STATE_DIR/start_ms")
+    else
+        start_ms=$(now_ms)
+    fi
 
     local spin="${FRAMES[$((fi % 8))]}"
     local inner=$(( w - 4 ))
@@ -159,9 +121,13 @@ draw_panel() {
     local es=$(( elapms/1000 )) ed=$(( (elapms%1000)/100 ))
     local etime="${es}.${ed}s"
 
+    # L0 – top border
     local l0="${BDR}╭$(rpt $((w-2)) '─')╮${R}"
+
+    # L1 – blank
     local l1="${BDR}│${R}$(rpt $((w-2)) ' ')${BDR}│${R}"
 
+    # L2 – spinner · label · step N/T · elapsed
     local sbv="step ${n} / ${tot}"
     local rv=$(( ${#sbv} + 2 + ${#etime} ))
     local lbl="$label"
@@ -171,6 +137,7 @@ draw_panel() {
     local c2="  ${CYN}${B}${spin}${R}  ${B}${WHT}${lbl}${R}$(rpt $gap ' ')${MUT}${sbv}${R}  ${MUT}${etime}${R}"
     local l2="${BDR}│${R} ${c2} ${BDR}│${R}"
 
+    # L3 – substep hint
     local l3
     if [[ -n "$sub" && "$sub" != "$label" ]]; then
         local pfx="     ╰─  "
@@ -183,19 +150,24 @@ draw_panel() {
         l3="${BDR}│${R}$(rpt $((w-2)) ' ')${BDR}│${R}"
     fi
 
+    # L4 – blank
     local l4="${BDR}│${R}$(rpt $((w-2)) ' ')${BDR}│${R}"
 
+    # L5 – gradient progress bar (force 100% + "Complete" when done_flag=1)
     local bw=$(( inner - 10 ))
     [[ $bw -lt 4 ]] && bw=4
     local fl pct ps pp
     if [[ "$done_flag" == "1" ]]; then
-        fl=$bw; pct=100; ps="100%  ${EME}Complete${R}"; pp=0
+        fl=$bw; pct=100; ps="100%  ${EME}Complete${R}"
+        pp=0
     else
         local dc=$(( bw*(n-1)/tot ))
         local sc=$(( bw/tot )); [[ $sc -lt 1 ]] && sc=1
         local lc=$(( elapms*sc/8000 )); [[ $lc -ge $sc ]] && lc=$(( sc-1 ))
-        fl=$(( dc+lc )); pct=$(( fl*100/bw ))
-        ps="${pct}%"; pp=$(( 6-${#ps} )); [[ $pp -lt 0 ]] && pp=0
+        fl=$(( dc+lc ))
+        pct=$(( fl*100/bw ))
+        ps="${pct}%"
+        pp=$(( 6-${#ps} )); [[ $pp -lt 0 ]] && pp=0
     fi
     local bstr; bstr=$(gbar "$fl" "$bw")
     local c5
@@ -206,8 +178,10 @@ draw_panel() {
     fi
     local l5="${BDR}│${R} ${c5} ${BDR}│${R}"
 
+    # L6 – blank
     local l6="${BDR}│${R}$(rpt $((w-2)) ' ')${BDR}│${R}"
 
+    # L7 – bottom border + step dots
     local dots; dots=$(step_dots "$n" "$tot")
     local dp; dp=$(printf '%s' "$dots" | sed 's/\x1b\[[0-9;]*m//g')
     local nd=$(( w - 6 - ${#dp} )); [[ $nd -lt 0 ]] && nd=0
@@ -291,6 +265,7 @@ run_step() {
             tail -4 "$STATE_DIR/out"
             printf "${R}\n"
         fi
+        # Run distro-specific rollback if one is registered
         if [[ -n "$CLEANUP_FN" ]]; then
             "$CLEANUP_FN" 2>/dev/null || true
         fi
@@ -299,12 +274,13 @@ run_step() {
     fi
 }
 
-# ── Finish panel (100% + Complete) ────────────────────────────────────────────
+# ── Final panel: force 100% + Complete ───────────────────────────────────────
 finish_panel() {
     stop_spinner
     printf '%s' "1"           > "$STATE_DIR/done_flag"
     printf '%s' "$(get_cols)" > "$STATE_DIR/cols"
     draw_panel
+    # Move cursor past panel
     printf '\033[%dB\r' "$((N_PANEL-1))"
     printf '\n'
 }
@@ -322,91 +298,70 @@ print_logo() {
     printf '%s\n' "${DRK}$(rpt $w '─')${R}"
 }
 
-# Arch support matrix (shown in menu)
-arch_badges() {
-    local distro="$1"
-    case "$distro" in
-        ubuntu)   printf '%s' "${MUT}x86_64  arm64  armhf  ppc64le  s390x${R}" ;;
-        debian)   printf '%s' "${MUT}x86_64  arm64  armhf  ppc64le${R}" ;;
-        fedora)   printf '%s' "${MUT}x86_64  arm64  ppc64le${R}" ;;
-        centos)   printf '%s' "${MUT}x86_64  arm64  ppc64le${R}" ;;
-        rhel)     printf '%s' "${MUT}x86_64  arm64  s390x${R}" ;;
-        raspbian) printf '%s' "${MUT}armhf (32-bit only)${R}" ;;
-    esac
-}
-
 pick_distro() {
     local w; w=$(get_cols)
     print_logo
 
-    local -a names=( "Ubuntu" "Debian" "Fedora" "RHEL" "CentOS" "Raspberry Pi OS" )
+    # Distro options
+    local -a names=( "Ubuntu" "Debian" "Fedora" "RHEL / CentOS Stream" "Raspberry Pi OS" )
     local -a descs=(
         "22.04 LTS, 24.04 LTS and newer"
         "Debian 11 (Bullseye), 12 (Bookworm)"
         "Fedora 40, 41 and newer"
-        "RHEL 8, 9"
-        "CentOS Stream 8, 9"
-        "Raspberry Pi OS (Bookworm)"
+        "RHEL 8, 9 · CentOS Stream 8, 9"
+        "Raspberry Pi OS (64-bit) Bookworm"
     )
-    local -a icons=( "🔵" "🔴" "🟠" "🔴" "🟣" "🍓" )
-    local -a keys=(  "ubuntu" "debian" "fedora" "rhel" "centos" "raspbian" )
+    local -a icons=( "🔵" "🔴" "🔶" "🔴" "🍓" )
+    local -a keys=(  "ubuntu" "debian" "fedora" "rhel" "raspbian" )
 
     printf '\n  %s\n\n' "${B}${WHT}Select your Linux distribution:${R}"
 
     local i
     for (( i=0; i<${#names[@]}; i++ )); do
         local num=$(( i+1 ))
-        local arches; arches=$(arch_badges "${keys[$i]}")
-        printf '  %s  %s%-20s%s  %s\n' \
+        printf '  %s  %s%-22s%s  %s\n' \
             "${BDR}[${B}${WHT}${num}${R}${BDR}]${R}" \
             "${icons[$i]}  ${B}${WHT}" "${names[$i]}" "${R}" \
             "${MUT}${descs[$i]}${R}"
-        printf '            %s  %s\n' "${DRK}arches:${R}" "$arches"
     done
 
-    printf '  %s  %s%-20s%s  %s\n' \
-        "${BDR}[${B}${WHT}0${R}${BDR}]${R}" \
-        "🚪  ${MUT}" "Exit" "${R}" \
-        "${DRK}Quit the installer${R}"
     printf '\n%s\n\n' "${DRK}$(rpt $w '─')${R}"
-    printf '  %s ' "${CYN}Enter choice [0-6]:${R}"
+    printf '  %s ' "${CYN}Enter choice [1-5]:${R}"
 
     local choice
     while true; do
         read -r choice
         case "$choice" in
-            0) printf '\n  %s\n\n' "${MUT}Bye!${R}"; exit 0 ;;
             1) SELECTED_DISTRO="ubuntu"   ; break ;;
             2) SELECTED_DISTRO="debian"   ; break ;;
             3) SELECTED_DISTRO="fedora"   ; break ;;
             4) SELECTED_DISTRO="rhel"     ; break ;;
-            5) SELECTED_DISTRO="centos"   ; break ;;
-            6) SELECTED_DISTRO="raspbian" ; break ;;
-            *) printf '  %s ' "${YEL}Invalid — enter 0-6:${R}" ;;
+            5) SELECTED_DISTRO="raspbian" ; break ;;
+            *) printf '  %s ' "${YEL}Invalid — enter 1-5:${R}" ;;
         esac
     done
 
     printf '\n'
 }
 
-
-# ── Header & success banner ───────────────────────────────────────────────────
+# ── Header after pick ────────────────────────────────────────────────────────
 print_header() {
-    local label="$1" url="$2" arch; arch=$(get_arch)
+    local distro_label="$1" distro_url="$2"
     local w; w=$(get_cols)
     local now; now=$(date '+%Y-%m-%d  %H:%M')
-    local title="  🐋  Docker Engine Installer  ·  for ${label}  ·  ${arch}"
-    local gap=$(( w - ${#title} - ${#now} + 20 )); [[ $gap -lt 1 ]] && gap=1
-    printf '\n  🐋  %s%s\n' \
-        "${B}${WHT}Docker Engine Installer${R}  ${MUT}·  for ${label}  ·  ${CYN}${arch}${R}" \
+    local title="  🐋  Docker Engine Installer  ·  for ${distro_label}"
+    local gap=$(( w - ${#title} - ${#now} + 6 )); [[ $gap -lt 1 ]] && gap=1
+    printf '\n%s%s\n' \
+        "  🐋  ${B}${WHT}Docker Engine Installer${R}  ${MUT}·  for ${distro_label}${R}" \
         "$(rpt $gap ' ')${MUT}${now}${R}"
     printf '%s\n'   "${CYN}$(rpt $w '─')${R}"
-    printf '  %s\n' "${MUT}${url}${R}"
+    printf '  %s\n' "${MUT}${distro_url}${R}"
     printf '%s\n\n' "${DRK}$(rpt $w '─')${R}"
 }
 
+# ── Success banner ────────────────────────────────────────────────────────────
 print_success() {
-    local label="$1"
+    local distro_label="$1"
     local w; w=$(get_cols)
     local tms=0
     for t in "${STEP_TIMES[@]}"; do (( tms += t )); done
@@ -414,7 +369,7 @@ print_success() {
     local nsteps="${#STEP_TIMES[@]}"
 
     printf '\n%s\n\n' "${EME}$(rpt $w '─')${R}"
-    printf '  %s\n' "${EME}${B}✦${R}  ${B}${WHT}Docker Engine installed successfully on ${label}!${R}"
+    printf '  %s\n' "${EME}${B}✦${R}  ${B}${WHT}Docker Engine installed successfully on ${distro_label}!${R}"
     printf '     %s\n\n' "${MUT}${nsteps} steps · ${ts}.${td}s total${R}"
     printf '%s\n' "${EME}$(rpt $w '─')${R}"
     printf '\n  %s\n' "${B}${WHT}Optional next steps:${R}"
@@ -447,7 +402,7 @@ step_verify() {
 }
 
 # ════════════════════════════════════════════════════════════════════════════════
-#  UBUNTU  ·  amd64, arm64, armhf, ppc64le, s390x
+#  UBUNTU STEPS
 # ════════════════════════════════════════════════════════════════════════════════
 ubuntu_step_os() {
     set_sub "Reading /etc/os-release"
@@ -455,9 +410,8 @@ ubuntu_step_os() {
     [[ "${id,,}" == "ubuntu" ]] || {
         printf 'Expected ubuntu, got: %s\n' "$id" > "$STATE_DIR/out"; return 1
     }
-    check_arch "ubuntu" || return 1
     local cn; cn=$(. /etc/os-release && echo "${UBUNTU_CODENAME:-${VERSION_CODENAME:-unknown}}")
-    set_sub "Ubuntu ${cn} · $(get_arch)"
+    set_sub "Ubuntu ${cn} detected"
 }
 
 ubuntu_step_conflicts() {
@@ -489,16 +443,14 @@ ubuntu_step_gpg() {
 }
 
 ubuntu_step_repo() {
-    local cn arch
-    cn=$(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}") || return 1
-    arch=$(get_arch)
-    set_sub "Writing sources for ${cn} (${arch})"
+    set_sub "Detecting Ubuntu codename"
+    local cn; cn=$(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}") || return 1
+    set_sub "Writing sources for ${cn}"
     cat > /etc/apt/sources.list.d/docker.sources <<EOF || return 1
 Types: deb
 URIs: https://download.docker.com/linux/ubuntu
 Suites: ${cn}
 Components: stable
-Architectures: ${arch}
 Signed-By: /etc/apt/keyrings/docker.asc
 EOF
     set_sub "Refreshing apt (Docker repo added)"
@@ -519,18 +471,19 @@ run_ubuntu() {
     print_header "Ubuntu" "docs.docker.com/engine/install/ubuntu/"
     draw_panel
     run_step 1 $T "Check root privileges"       step_root
-    run_step 2 $T "Verify Ubuntu OS & arch"     ubuntu_step_os
+    run_step 2 $T "Verify Ubuntu OS"            ubuntu_step_os
     run_step 3 $T "Remove conflicting packages" ubuntu_step_conflicts
     run_step 4 $T "Install prerequisites"       ubuntu_step_prereqs
     run_step 5 $T "Add Docker GPG key"          ubuntu_step_gpg
     run_step 6 $T "Add Docker apt repository"   ubuntu_step_repo
     run_step 7 $T "Install Docker Engine"       ubuntu_step_install
     run_step 8 $T "Verify installation"         step_verify
-    finish_panel; print_success "Ubuntu"
+    finish_panel
+    print_success "Ubuntu"
 }
 
 # ════════════════════════════════════════════════════════════════════════════════
-#  DEBIAN  ·  amd64, arm64, armhf, ppc64le
+#  DEBIAN STEPS
 # ════════════════════════════════════════════════════════════════════════════════
 debian_step_os() {
     set_sub "Reading /etc/os-release"
@@ -538,9 +491,8 @@ debian_step_os() {
     [[ "${id,,}" == "debian" ]] || {
         printf 'Expected debian, got: %s\n' "$id" > "$STATE_DIR/out"; return 1
     }
-    check_arch "debian" || return 1
     local cn; cn=$(. /etc/os-release && echo "${VERSION_CODENAME:-unknown}")
-    set_sub "Debian ${cn} · $(get_arch)"
+    set_sub "Debian ${cn} detected"
 }
 
 debian_step_conflicts() {
@@ -572,16 +524,14 @@ debian_step_gpg() {
 }
 
 debian_step_repo() {
-    local cn arch
-    cn=$(. /etc/os-release && echo "${VERSION_CODENAME}") || return 1
-    arch=$(get_arch)
-    set_sub "Writing sources for ${cn} (${arch})"
+    set_sub "Detecting Debian codename"
+    local cn; cn=$(. /etc/os-release && echo "${VERSION_CODENAME}") || return 1
+    set_sub "Writing sources for ${cn}"
     cat > /etc/apt/sources.list.d/docker.sources <<EOF || return 1
 Types: deb
 URIs: https://download.docker.com/linux/debian
 Suites: ${cn}
 Components: stable
-Architectures: ${arch}
 Signed-By: /etc/apt/keyrings/docker.asc
 EOF
     set_sub "Refreshing apt (Docker repo added)"
@@ -602,18 +552,19 @@ run_debian() {
     print_header "Debian" "docs.docker.com/engine/install/debian/"
     draw_panel
     run_step 1 $T "Check root privileges"       step_root
-    run_step 2 $T "Verify Debian OS & arch"     debian_step_os
+    run_step 2 $T "Verify Debian OS"            debian_step_os
     run_step 3 $T "Remove conflicting packages" debian_step_conflicts
     run_step 4 $T "Install prerequisites"       debian_step_prereqs
     run_step 5 $T "Add Docker GPG key"          debian_step_gpg
     run_step 6 $T "Add Docker apt repository"   debian_step_repo
     run_step 7 $T "Install Docker Engine"       debian_step_install
     run_step 8 $T "Verify installation"         step_verify
-    finish_panel; print_success "Debian"
+    finish_panel
+    print_success "Debian"
 }
 
 # ════════════════════════════════════════════════════════════════════════════════
-#  FEDORA  ·  amd64, arm64, ppc64le
+#  FEDORA STEPS
 # ════════════════════════════════════════════════════════════════════════════════
 fedora_step_os() {
     set_sub "Reading /etc/os-release"
@@ -621,9 +572,8 @@ fedora_step_os() {
     [[ "${id,,}" == "fedora" ]] || {
         printf 'Expected fedora, got: %s\n' "$id" > "$STATE_DIR/out"; return 1
     }
-    check_arch "fedora" || return 1
     local ver; ver=$(grep -i '^VERSION_ID=' /etc/os-release | cut -d= -f2 | tr -d '"')
-    set_sub "Fedora ${ver} · $(get_arch)"
+    set_sub "Fedora ${ver} detected"
 }
 
 fedora_step_conflicts() {
@@ -667,28 +617,28 @@ run_fedora() {
     print_header "Fedora" "docs.docker.com/engine/install/fedora/"
     draw_panel
     run_step 1 $T "Check root privileges"   step_root
-    run_step 2 $T "Verify Fedora OS & arch" fedora_step_os
+    run_step 2 $T "Verify Fedora OS"        fedora_step_os
     run_step 3 $T "Remove old packages"     fedora_step_conflicts
     run_step 4 $T "Install prerequisites"   fedora_step_prereqs
     run_step 5 $T "Add Docker repository"   fedora_step_repo
     run_step 6 $T "Install Docker Engine"   fedora_step_install
     run_step 7 $T "Start Docker daemon"     fedora_step_start
-    finish_panel; print_success "Fedora"
+    finish_panel
+    print_success "Fedora"
 }
 
 # ════════════════════════════════════════════════════════════════════════════════
-#  RHEL  ·  amd64, arm64, s390x
+#  RHEL / CENTOS STREAM STEPS
 # ════════════════════════════════════════════════════════════════════════════════
 rhel_step_os() {
     set_sub "Reading /etc/os-release"
     local id; id=$(grep -i '^ID=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '"')
     case "${id,,}" in
-        rhel) ;;
-        *) printf 'Expected rhel, got: %s\n' "$id" > "$STATE_DIR/out"; return 1 ;;
+        rhel|centos|"centos stream") ;;
+        *) printf 'Expected rhel/centos, got: %s\n' "$id" > "$STATE_DIR/out"; return 1 ;;
     esac
-    check_arch "rhel" || return 1
     local ver; ver=$(grep -i '^VERSION_ID=' /etc/os-release | cut -d= -f2 | tr -d '"')
-    set_sub "RHEL ${ver} · $(get_arch)"
+    set_sub "${id} ${ver} detected"
 }
 
 rhel_step_conflicts() {
@@ -729,107 +679,40 @@ rhel_step_start() {
 run_rhel() {
     CLEANUP_FN="rollback_dnf"
     local T=7
-    print_header "RHEL" "docs.docker.com/engine/install/rhel/"
+    print_header "RHEL / CentOS Stream" "docs.docker.com/engine/install/rhel/"
     draw_panel
-    run_step 1 $T "Check root privileges"  step_root
-    run_step 2 $T "Verify RHEL OS & arch"  rhel_step_os
-    run_step 3 $T "Remove old packages"    rhel_step_conflicts
-    run_step 4 $T "Install prerequisites"  rhel_step_prereqs
-    run_step 5 $T "Add Docker repository"  rhel_step_repo
-    run_step 6 $T "Install Docker Engine"  rhel_step_install
-    run_step 7 $T "Start Docker daemon"    rhel_step_start
-    finish_panel; print_success "RHEL"
+    run_step 1 $T "Check root privileges"   step_root
+    run_step 2 $T "Verify RHEL / CentOS OS" rhel_step_os
+    run_step 3 $T "Remove old packages"     rhel_step_conflicts
+    run_step 4 $T "Install prerequisites"   rhel_step_prereqs
+    run_step 5 $T "Add Docker repository"   rhel_step_repo
+    run_step 6 $T "Install Docker Engine"   rhel_step_install
+    run_step 7 $T "Start Docker daemon"     rhel_step_start
+    finish_panel
+    print_success "RHEL / CentOS Stream"
 }
 
 # ════════════════════════════════════════════════════════════════════════════════
-#  CENTOS STREAM  ·  amd64, arm64, ppc64le
-# ════════════════════════════════════════════════════════════════════════════════
-centos_step_os() {
-    set_sub "Reading /etc/os-release"
-    local id; id=$(grep -i '^ID=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '"')
-    case "${id,,}" in
-        centos|"centos stream") ;;
-        *) printf 'Expected centos, got: %s\n' "$id" > "$STATE_DIR/out"; return 1 ;;
-    esac
-    check_arch "centos" || return 1
-    local ver; ver=$(grep -i '^VERSION_ID=' /etc/os-release | cut -d= -f2 | tr -d '"')
-    set_sub "CentOS Stream ${ver} · $(get_arch)"
-}
-
-centos_step_conflicts() {
-    set_sub "Removing old Docker packages"
-    run_cmd dnf remove -y docker docker-client docker-client-latest \
-        docker-common docker-latest docker-latest-logrotate \
-        docker-logrotate docker-engine podman runc 2>/dev/null || true
-    set_sub "Old packages removed"
-}
-
-centos_step_prereqs() {
-    set_sub "Installing yum-utils"
-    run_cmd dnf install -y yum-utils || return 1
-    set_sub "yum-utils installed ✓"
-}
-
-centos_step_repo() {
-    set_sub "Adding Docker CE repo"
-    run_cmd dnf config-manager --add-repo \
-        https://download.docker.com/linux/centos/docker-ce.repo || return 1
-    set_sub "Docker repo added ✓"
-}
-
-centos_step_install() {
-    set_sub "Installing docker-ce & plugins"
-    run_cmd dnf install -y \
-        docker-ce docker-ce-cli containerd.io \
-        docker-buildx-plugin docker-compose-plugin || return 1
-    set_sub "Packages installed ✓"
-}
-
-centos_step_start() {
-    set_sub "Enabling & starting Docker daemon"
-    run_cmd systemctl enable --now docker || return 1
-    set_sub "Docker daemon running ✓"
-}
-
-run_centos() {
-    CLEANUP_FN="rollback_dnf"
-    local T=7
-    print_header "CentOS Stream" "docs.docker.com/engine/install/centos/"
-    draw_panel
-    run_step 1 $T "Check root privileges"     step_root
-    run_step 2 $T "Verify CentOS OS & arch"   centos_step_os
-    run_step 3 $T "Remove old packages"       centos_step_conflicts
-    run_step 4 $T "Install prerequisites"     centos_step_prereqs
-    run_step 5 $T "Add Docker repository"     centos_step_repo
-    run_step 6 $T "Install Docker Engine"     centos_step_install
-    run_step 7 $T "Start Docker daemon"       centos_step_start
-    finish_panel; print_success "CentOS Stream"
-}
-
-# ════════════════════════════════════════════════════════════════════════════════
-#  RASPBERRY PI OS  ·  armhf (32-bit only)
+#  RASPBERRY PI OS STEPS  (Debian-based, armhf/arm64)
 # ════════════════════════════════════════════════════════════════════════════════
 raspi_step_os() {
     set_sub "Reading /etc/os-release"
     local id; id=$(grep -i '^ID=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '"')
-    # Must be raspbian or plain debian — Ubuntu also has ID_LIKE=debian so check ID directly
+    # Must be raspbian or plain debian — Ubuntu also has ID_LIKE=debian so we check ID directly
     case "${id,,}" in
         raspbian|debian) ;;
         *)
-            printf 'Not Raspberry Pi OS (ID=%s).\nSelect Ubuntu (1) or Debian (2) instead.\n' \
-                "$id" > "$STATE_DIR/out"
+            printf 'Not Raspberry Pi OS (ID=%s).\nSelect Ubuntu (1) or Debian (2) instead.\n' "$id" > "$STATE_DIR/out"
             return 1 ;;
     esac
     # Extra guard: reject Ubuntu even if it reports ID=debian
     local name; name=$(grep -i '^NAME=' /etc/os-release 2>/dev/null | cut -d= -f2 | tr -d '"')
     if [[ "${name,,}" == *ubuntu* ]]; then
-        printf 'Detected Ubuntu, not Raspberry Pi OS.\nChoose option 1 (Ubuntu) instead.\n' \
-            > "$STATE_DIR/out"
+        printf 'Detected Ubuntu, not Raspberry Pi OS.\nChoose option 1 (Ubuntu) instead.\n' > "$STATE_DIR/out"
         return 1
     fi
-    check_arch "raspbian" || return 1
     local cn; cn=$(. /etc/os-release && echo "${VERSION_CODENAME:-unknown}")
-    set_sub "Raspberry Pi OS (${cn}) · $(get_arch)"
+    set_sub "Raspberry Pi OS (${cn}) detected"
 }
 
 raspi_step_conflicts() {
@@ -861,9 +744,10 @@ raspi_step_gpg() {
 }
 
 raspi_step_repo() {
-    local cn arch
-    cn=$(. /etc/os-release && echo "${VERSION_CODENAME}") || return 1
-    arch=$(get_arch)
+    set_sub "Detecting OS codename"
+    local cn; cn=$(. /etc/os-release && echo "${VERSION_CODENAME}") || return 1
+    # Detect architecture for correct repo URL
+    local arch; arch=$(dpkg --print-architecture 2>/dev/null || uname -m)
     set_sub "Writing sources for ${cn} (${arch})"
     cat > /etc/apt/sources.list.d/docker.list <<EOF || return 1
 deb [arch=${arch} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/raspbian ${cn} stable
@@ -893,7 +777,8 @@ run_raspbian() {
     run_step 6 $T "Add Docker apt repository"   raspi_step_repo
     run_step 7 $T "Install Docker Engine"       raspi_step_install
     run_step 8 $T "Verify installation"         step_verify
-    finish_panel; print_success "Raspberry Pi OS"
+    finish_panel
+    print_success "Raspberry Pi OS"
 }
 
 # ── Main ──────────────────────────────────────────────────────────────────────
@@ -904,7 +789,6 @@ main() {
         debian)   run_debian   ;;
         fedora)   run_fedora   ;;
         rhel)     run_rhel     ;;
-        centos)   run_centos   ;;
         raspbian) run_raspbian ;;
     esac
 }
