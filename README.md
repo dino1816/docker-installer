@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="https://raw.githubusercontent.com/docker/docs/main/assets/images/engine.svg" width="80" alt="Docker Engine" />
+<img src="https://www.docker.com/wp-content/uploads/2022/03/Moby-logo.png" width="80" alt="Docker" />
 
 # Docker Engine Installer
 
